@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VoIP from Scratch</title>
+<style>
+  /* ── Reset & Base ── */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+    background: #0d1117;
+    color: #c9d1d9;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ── Header ── */
+  .header {
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .header h1 { font-size: 16px; color: #58a6ff; }
+  .header .status {
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 12px;
+    background: #1f2937;
+  }
+  .header .status.online { color: #3fb950; border: 1px solid #238636; }
+  .header .status.offline { color: #f85149; border: 1px solid #da3633; }
+
+  /* ── Layout ── */
+  .container {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* ── Left Panel: Controls ── */
+  .panel-left {
+    width: 320px;
+    min-width: 320px;
+    background: #161b22;
+    border-right: 1px solid #30363d;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    gap: 16px;
+    overflow-y: auto;
+  }
+
+  .section-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: #8b949e;
+    margin-bottom: 8px;
+  }
+
+  /* ── User List ── */
+  .user-list {
+    list-style: none;
+  }
+  .user-list li {
+    padding: 8px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+  }
+  .user-list li:hover { background: #1f2937; }
+  .user-list li::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #3fb950;
+  }
+  .user-list .empty {
+    color: #484f58;
+    font-style: italic;
+    cursor: default;
+  }
+  .user-list .empty::before { display: none; }
+
+  /* ── Call Controls ── */
+  .call-controls {
+    display: flex;
+    gap: 8px;
+  }
+  .call-controls input {
+    flex: 1;
+    padding: 8px 12px;
+    background: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    color: #c9d1d9;
+    font-family: inherit;
+    font-size: 13px;
+  }
+  .call-controls input:focus {
+    outline: none;
+    border-color: #58a6ff;
+  }
+
+  .btn {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    transition: opacity 0.15s;
+  }
+  .btn:hover { opacity: 0.85; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-call { background: #238636; color: #fff; }
+  .btn-hangup { background: #da3633; color: #fff; }
+  .btn-answer { background: #238636; color: #fff; }
+  .btn-reject { background: #da3633; color: #fff; }
+
+  /* ── Incoming Call Banner ── */
+  .incoming-call {
+    display: none;
+    background: #1c2128;
+    border: 1px solid #f0883e;
+    border-radius: 8px;
+    padding: 12px;
+    animation: pulse 2s infinite;
+  }
+  .incoming-call.visible { display: block; }
+  .incoming-call .caller {
+    font-size: 14px;
+    color: #f0883e;
+    margin-bottom: 8px;
+  }
+  .incoming-call .actions { display: flex; gap: 8px; }
+
+  @keyframes pulse {
+    0%, 100% { border-color: #f0883e; }
+    50% { border-color: #f0883e80; }
+  }
+
+  /* ── Active Call Banner ── */
+  .active-call {
+    display: none;
+    background: #1c2128;
+    border: 1px solid #238636;
+    border-radius: 8px;
+    padding: 12px;
+  }
+  .active-call.visible { display: block; }
+  .active-call .call-info {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .active-call .peer-name { color: #3fb950; font-size: 14px; }
+  .active-call .call-timer { color: #8b949e; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  /* ── Audio Level Meter ── */
+  .level-meter {
+    height: 4px;
+    background: #21262d;
+    border-radius: 2px;
+    margin: 8px 0;
+    overflow: hidden;
+  }
+  .level-meter .level {
+    height: 100%;
+    background: #3fb950;
+    border-radius: 2px;
+    width: 0%;
+    transition: width 0.1s;
+  }
+
+  /* ── Right Panel: Protocol Log ── */
+  .panel-right {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .log-header {
+    padding: 12px 20px;
+    background: #161b22;
+    border-bottom: 1px solid #30363d;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: #8b949e;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .log-header button {
+    background: none;
+    border: 1px solid #30363d;
+    color: #8b949e;
+    padding: 2px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 11px;
+  }
+  .log-header button:hover { border-color: #58a6ff; color: #58a6ff; }
+
+  .log-container {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 20px;
+  }
+
+  .log-entry {
+    padding: 6px 0;
+    border-bottom: 1px solid #21262d;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .log-entry .timestamp {
+    color: #484f58;
+    margin-right: 8px;
+    font-size: 11px;
+  }
+  .log-entry .direction {
+    margin-right: 4px;
+    font-size: 11px;
+  }
+  .log-entry .direction.sent { color: #58a6ff; }
+  .log-entry .direction.recv { color: #f0883e; }
+
+  /* Message type colors */
+  .msg-register { color: #bc8cff; }
+  .msg-registered { color: #bc8cff; }
+  .msg-invite { color: #3fb950; }
+  .msg-answer { color: #58a6ff; }
+  .msg-ice { color: #d29922; }
+  .msg-bye { color: #f85149; }
+  .msg-reject, .msg-rejected { color: #f85149; }
+  .msg-error { color: #f85149; }
+  .msg-user_online { color: #3fb950; }
+  .msg-user_offline { color: #8b949e; }
+
+  .log-entry .sdp-toggle {
+    color: #484f58;
+    cursor: pointer;
+    font-size: 11px;
+    margin-left: 8px;
+  }
+  .log-entry .sdp-toggle:hover { color: #8b949e; }
+  .log-entry .sdp-body {
+    display: none;
+    background: #0d1117;
+    border: 1px solid #21262d;
+    border-radius: 4px;
+    padding: 8px;
+    margin-top: 4px;
+    font-size: 11px;
+    white-space: pre-wrap;
+    color: #8b949e;
+    max-height: 200px;
+    overflow-y: auto;
+  }
+  .log-entry .sdp-body.visible { display: block; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>voip-from-scratch</h1>
+    <span id="connStatus" class="status offline">disconnected</span>
+  </div>
+
+  <div class="container">
+    <!-- Left Panel: Controls -->
+    <div class="panel-left">
+      <!-- Identity -->
+      <div>
+        <div class="section-title">Your Identity</div>
+        <div id="myUsername" style="font-size: 16px; color: #58a6ff;">—</div>
+      </div>
+
+      <!-- Online Users -->
+      <div>
+        <div class="section-title">Online Users</div>
+        <ul id="userList" class="user-list">
+          <li class="empty">No other users online</li>
+        </ul>
+      </div>
+
+      <!-- Call Controls -->
+      <div>
+        <div class="section-title">Make a Call</div>
+        <div class="call-controls">
+          <input id="targetInput" type="text" placeholder="username to call">
+          <button id="callBtn" class="btn btn-call" disabled>Call</button>
+          <button id="hangupBtn" class="btn btn-hangup" style="display:none;">Hang Up</button>
+        </div>
+      </div>
+
+      <!-- Incoming Call -->
+      <div id="incomingCall" class="incoming-call">
+        <div class="caller">📞 Incoming call from <strong id="callerName"></strong></div>
+        <div class="actions">
+          <button id="answerBtn" class="btn btn-answer">Answer</button>
+          <button id="rejectBtn" class="btn btn-reject">Reject</button>
+        </div>
+      </div>
+
+      <!-- Active Call -->
+      <div id="activeCall" class="active-call">
+        <div class="call-info">
+          <span class="peer-name">In call with <strong id="peerName"></strong></span>
+          <span id="callTimer" class="call-timer">00:00</span>
+        </div>
+        <div class="level-meter">
+          <div id="audioLevel" class="level"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Panel: Protocol Log -->
+    <div class="panel-right">
+      <div class="log-header">
+        <span>Protocol Log</span>
+        <button onclick="document.getElementById('logContainer').innerHTML=''">Clear</button>
+      </div>
+      <div id="logContainer" class="log-container"></div>
+    </div>
+  </div>
+
+  <!-- Hidden audio element for remote stream -->
+  <audio id="remoteAudio" autoplay></audio>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════════
+// VoIP from Scratch — Browser Client
+//
+// This client implements the browser side of the signaling protocol:
+// 1. Connects via WebSocket to the Go server
+// 2. Registers with a username
+// 3. Can initiate and receive WebRTC audio calls
+// 4. Logs all signaling messages for educational visibility
+// ═══════════════════════════════════════════════════════════════════════
+
+// ── State ──
+let ws = null;
+let pc = null;           // RTCPeerConnection
+let localStream = null;  // microphone stream
+let myUsername = '';
+let currentCallId = '';
+let currentPeer = '';
+let callStartTime = null;
+let callTimerInterval = null;
+let audioAnalyser = null;
+let audioAnimFrame = null;
+
+// ── DOM References ──
+const connStatus = document.getElementById('connStatus');
+const myUsernameEl = document.getElementById('myUsername');
+const userList = document.getElementById('userList');
+const targetInput = document.getElementById('targetInput');
+const callBtn = document.getElementById('callBtn');
+const hangupBtn = document.getElementById('hangupBtn');
+const incomingCall = document.getElementById('incomingCall');
+const callerName = document.getElementById('callerName');
+const answerBtn = document.getElementById('answerBtn');
+const rejectBtn = document.getElementById('rejectBtn');
+const activeCall = document.getElementById('activeCall');
+const peerName = document.getElementById('peerName');
+const callTimer = document.getElementById('callTimer');
+const audioLevel = document.getElementById('audioLevel');
+const logContainer = document.getElementById('logContainer');
+const remoteAudio = document.getElementById('remoteAudio');
+
+// ── Extract username from URL query parameter ──
+const params = new URLSearchParams(window.location.search);
+myUsername = params.get('user') || '';
+if (!myUsername) {
+  myUsername = prompt('Enter your username:') || 'anonymous';
+}
+myUsernameEl.textContent = myUsername;
+
+// ═══════════════════════════════════════════════════════════════════════
+// WebSocket Connection
+// ═══════════════════════════════════════════════════════════════════════
+
+function connect() {
+  // Connect to the WebSocket endpoint on our Go server.
+  // The browser sends an HTTP GET /ws with Upgrade: websocket headers,
+  // and our server responds with 101 Switching Protocols.
+  // Use wss:// (secure WebSocket) when the page is loaded over HTTPS,
+  // ws:// when loaded over HTTP. Modern browsers require wss:// for
+  // localhost WebSocket connections.
+  const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+
+  ws.onopen = () => {
+    connStatus.textContent = 'connected';
+    connStatus.className = 'status online';
+    callBtn.disabled = false;
+
+    // Register with our username — this is the WebSocket equivalent
+    // of a SIP REGISTER: "I'm here, this is where you can reach me"
+    send({ type: 'register', username: myUsername });
+  };
+
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    logMessage('recv', msg);
+    handleMessage(msg);
+  };
+
+  ws.onclose = () => {
+    connStatus.textContent = 'disconnected';
+    connStatus.className = 'status offline';
+    callBtn.disabled = true;
+    // Reconnect after a delay
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => {
+    ws.close();
+  };
+}
+
+function send(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    logMessage('sent', msg);
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Message Handling
+// ═══════════════════════════════════════════════════════════════════════
+
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'registered':
+      // Server confirmed our registration and sent us the list of
+      // other online users (equivalent to a SIP 200 OK for REGISTER)
+      updateUserList(msg.users || []);
+      break;
+
+    case 'user_online':
+      addUser(msg.username);
+      break;
+
+    case 'user_offline':
+      removeUser(msg.username);
+      break;
+
+    case 'invite':
+      // Incoming call — someone sent us a SIP INVITE (SDP offer)
+      handleIncomingCall(msg);
+      break;
+
+    case 'answer':
+      // Our call was answered — we got the SDP answer back
+      handleAnswer(msg);
+      break;
+
+    case 'ice':
+      // ICE candidate from peer — add it to our peer connection
+      handleICECandidate(msg);
+      break;
+
+    case 'bye':
+      // Call ended by the other party
+      endCall();
+      break;
+
+    case 'rejected':
+      // Our call was rejected (SIP 603 Decline)
+      endCall();
+      break;
+
+    case 'error':
+      logProtocol(`Error: ${msg.message}`);
+      break;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Call Flow — Outgoing
+//
+// WebRTC call setup (the "offer/answer" model):
+// 1. getUserMedia() — get access to the microphone
+// 2. new RTCPeerConnection() — create the peer connection with STUN server
+// 3. addTrack() — add our audio track to the connection
+// 4. createOffer() — generate our SDP offer (what we can send/receive)
+// 5. setLocalDescription() — set our offer as the local SDP
+// 6. Send the offer to the peer via our signaling server
+// 7. Wait for the answer (peer's SDP) → setRemoteDescription()
+// 8. Exchange ICE candidates until connectivity is established
+// 9. ontrack event fires → attach remote audio to <audio> element
+// ═══════════════════════════════════════════════════════════════════════
+
+callBtn.addEventListener('click', async () => {
+  const target = targetInput.value.trim();
+  if (!target) return;
+
+  currentPeer = target;
+  currentCallId = generateCallId();
+
+  try {
+    // Step 1: Get microphone access
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    // Step 2: Create peer connection with STUN server for NAT traversal.
+    // STUN (Session Traversal Utilities for NAT) helps the browser discover
+    // its public IP address. Without this, WebRTC can't work when peers
+    // are behind different NATs (which is almost always the case).
+    createPeerConnection();
+
+    // Step 3: Add our audio track to the peer connection
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+    // Step 4-5: Create and set the SDP offer
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    // Step 6: Send the offer to the callee via our signaling server
+    send({
+      type: 'invite',
+      target: target,
+      sdp: offer.sdp,
+      call_id: currentCallId,
+    });
+
+    // Update UI
+    callBtn.style.display = 'none';
+    hangupBtn.style.display = '';
+    targetInput.disabled = true;
+
+  } catch (err) {
+    logProtocol(`Call failed: ${err.message}`);
+    endCall();
+  }
+});
+
+hangupBtn.addEventListener('click', () => {
+  send({ type: 'bye', target: currentPeer, call_id: currentCallId });
+  endCall();
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// Call Flow — Incoming
+// ═══════════════════════════════════════════════════════════════════════
+
+function handleIncomingCall(msg) {
+  currentPeer = msg.username;
+  currentCallId = msg.call_id;
+
+  // Store the incoming offer SDP so we can use it when the user answers
+  incomingCall._offerSDP = msg.sdp;
+
+  // Show incoming call banner
+  callerName.textContent = msg.username;
+  incomingCall.classList.add('visible');
+}
+
+answerBtn.addEventListener('click', async () => {
+  incomingCall.classList.remove('visible');
+
+  try {
+    // Get microphone
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    // Create peer connection
+    createPeerConnection();
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+    // Set the remote description (the caller's offer)
+    await pc.setRemoteDescription(new RTCSessionDescription({
+      type: 'offer',
+      sdp: incomingCall._offerSDP,
+    }));
+
+    // Create our answer
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    // Send answer back to caller
+    send({
+      type: 'answer',
+      target: currentPeer,
+      sdp: answer.sdp,
+      call_id: currentCallId,
+    });
+
+    // Update UI
+    startActiveCall();
+
+  } catch (err) {
+    logProtocol(`Answer failed: ${err.message}`);
+    endCall();
+  }
+});
+
+rejectBtn.addEventListener('click', () => {
+  incomingCall.classList.remove('visible');
+  send({ type: 'reject', target: currentPeer, call_id: currentCallId });
+  currentPeer = '';
+  currentCallId = '';
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// WebRTC Peer Connection
+// ═══════════════════════════════════════════════════════════════════════
+
+function createPeerConnection() {
+  // The ICE servers list tells the browser where to find STUN/TURN servers.
+  // STUN (Session Traversal Utilities for NAT) helps discover our public IP.
+  // Google provides free public STUN servers. In production, you'd also need
+  // TURN servers for peers behind symmetric NATs where STUN fails.
+  pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+
+  // ICE candidate event — as the browser discovers network paths, it fires
+  // this event for each candidate. We forward each one to the peer via
+  // our signaling server. This is called "ICE trickling" — candidates are
+  // sent one by one as they're discovered, rather than waiting for all of
+  // them and bundling them in the SDP (which is what SIP does).
+  pc.onicecandidate = (event) => {
+    if (event.candidate) {
+      send({
+        type: 'ice',
+        target: currentPeer,
+        candidate: event.candidate,
+      });
+    }
+  };
+
+  // Track event — fires when the remote peer's audio arrives.
+  // We attach it to the <audio> element to play it through the speakers.
+  pc.ontrack = (event) => {
+    remoteAudio.srcObject = event.streams[0];
+    startActiveCall();
+    startAudioLevel(event.streams[0]);
+  };
+
+  // Connection state monitoring
+  pc.onconnectionstatechange = () => {
+    logProtocol(`WebRTC connection state: ${pc.connectionState}`);
+    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+      endCall();
+    }
+  };
+}
+
+async function handleAnswer(msg) {
+  if (!pc) return;
+
+  // Set the remote description (the callee's answer)
+  await pc.setRemoteDescription(new RTCSessionDescription({
+    type: 'answer',
+    sdp: msg.sdp,
+  }));
+}
+
+async function handleICECandidate(msg) {
+  if (!pc || !msg.candidate) return;
+
+  try {
+    await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+  } catch (err) {
+    // ICE candidate errors are non-fatal — some candidates just don't work
+    // (e.g., a local IP candidate when the peer is on a different network)
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Call State Management
+// ═══════════════════════════════════════════════════════════════════════
+
+function startActiveCall() {
+  peerName.textContent = currentPeer;
+  activeCall.classList.add('visible');
+  callBtn.style.display = 'none';
+  hangupBtn.style.display = '';
+  targetInput.disabled = true;
+
+  // Start call timer
+  callStartTime = Date.now();
+  callTimerInterval = setInterval(() => {
+    const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
+    const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
+    const secs = String(elapsed % 60).padStart(2, '0');
+    callTimer.textContent = `${mins}:${secs}`;
+  }, 1000);
+}
+
+function endCall() {
+  // Close peer connection
+  if (pc) {
+    pc.close();
+    pc = null;
+  }
+
+  // Stop local media tracks (release microphone)
+  if (localStream) {
+    localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+  }
+
+  // Stop audio level monitoring
+  if (audioAnimFrame) {
+    cancelAnimationFrame(audioAnimFrame);
+    audioAnimFrame = null;
+  }
+
+  // Clear remote audio
+  remoteAudio.srcObject = null;
+
+  // Stop call timer
+  if (callTimerInterval) {
+    clearInterval(callTimerInterval);
+    callTimerInterval = null;
+  }
+
+  // Reset UI
+  activeCall.classList.remove('visible');
+  incomingCall.classList.remove('visible');
+  callBtn.style.display = '';
+  hangupBtn.style.display = 'none';
+  targetInput.disabled = false;
+  callTimer.textContent = '00:00';
+  audioLevel.style.width = '0%';
+
+  currentPeer = '';
+  currentCallId = '';
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Audio Level Meter
+//
+// Uses the Web Audio API to measure the volume of the remote audio stream.
+// AnalyserNode gives us frequency/time domain data; we compute the RMS
+// (root mean square) of the waveform for a simple volume level.
+// ═══════════════════════════════════════════════════════════════════════
+
+function startAudioLevel(stream) {
+  try {
+    const audioCtx = new AudioContext();
+    const source = audioCtx.createMediaStreamSource(stream);
+    audioAnalyser = audioCtx.createAnalyser();
+    audioAnalyser.fftSize = 256;
+    source.connect(audioAnalyser);
+
+    const dataArray = new Uint8Array(audioAnalyser.frequencyBinCount);
+
+    function updateLevel() {
+      if (!audioAnalyser) return;
+      audioAnalyser.getByteTimeDomainData(dataArray);
+
+      // Compute RMS level (0-1 range)
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        const val = (dataArray[i] - 128) / 128; // normalize to -1..1
+        sum += val * val;
+      }
+      const rms = Math.sqrt(sum / dataArray.length);
+      const pct = Math.min(100, rms * 400); // amplify for visibility
+
+      audioLevel.style.width = pct + '%';
+      audioAnimFrame = requestAnimationFrame(updateLevel);
+    }
+
+    updateLevel();
+  } catch (err) {
+    // Audio analysis is optional — don't break the call if it fails
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// User List Management
+// ═══════════════════════════════════════════════════════════════════════
+
+let onlineUsers = [];
+
+function updateUserList(users) {
+  onlineUsers = users;
+  renderUserList();
+}
+
+function addUser(username) {
+  if (!onlineUsers.includes(username)) {
+    onlineUsers.push(username);
+  }
+  renderUserList();
+}
+
+function removeUser(username) {
+  onlineUsers = onlineUsers.filter(u => u !== username);
+  renderUserList();
+}
+
+function renderUserList() {
+  if (onlineUsers.length === 0) {
+    userList.innerHTML = '<li class="empty">No other users online</li>';
+    return;
+  }
+
+  userList.innerHTML = '';
+  onlineUsers.forEach(name => {
+    const li = document.createElement('li');
+    li.textContent = name;
+    li.addEventListener('click', () => {
+      targetInput.value = name;
+    });
+    userList.appendChild(li);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Protocol Log
+//
+// Displays every signaling message with timestamps, direction arrows,
+// and color-coding by message type. SDP bodies are collapsible to avoid
+// cluttering the log (they can be 20+ lines).
+// ═══════════════════════════════════════════════════════════════════════
+
+function logMessage(direction, msg) {
+  const entry = document.createElement('div');
+  entry.className = 'log-entry';
+
+  const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+  const arrow = direction === 'sent' ? '→' : '←';
+  const dirClass = direction === 'sent' ? 'sent' : 'recv';
+  const typeClass = `msg-${msg.type}`;
+
+  // Build the main log line
+  let detail = '';
+  if (msg.username) detail += ` user=${msg.username}`;
+  if (msg.target) detail += ` target=${msg.target}`;
+  if (msg.call_id) detail += ` call_id=${msg.call_id}`;
+  if (msg.users) detail += ` users=[${msg.users.join(', ')}]`;
+  if (msg.message) detail += ` "${msg.message}"`;
+  if (msg.candidate) detail += ' [ICE candidate]';
+
+  const timestamp = document.createElement('span');
+  timestamp.className = 'timestamp';
+  timestamp.textContent = time;
+
+  const dir = document.createElement('span');
+  dir.className = `direction ${dirClass}`;
+  dir.textContent = arrow;
+
+  const typeSpan = document.createElement('span');
+  typeSpan.className = typeClass;
+  typeSpan.textContent = msg.type.toUpperCase();
+
+  const detailSpan = document.createElement('span');
+  detailSpan.textContent = detail;
+
+  entry.appendChild(timestamp);
+  entry.appendChild(dir);
+  entry.appendChild(document.createTextNode(' '));
+  entry.appendChild(typeSpan);
+  entry.appendChild(detailSpan);
+
+  // Add collapsible SDP section if present
+  if (msg.sdp) {
+    const toggle = document.createElement('span');
+    toggle.className = 'sdp-toggle';
+    toggle.textContent = '[show SDP]';
+
+    const sdpBody = document.createElement('div');
+    sdpBody.className = 'sdp-body';
+    sdpBody.textContent = msg.sdp;
+
+    toggle.addEventListener('click', () => {
+      sdpBody.classList.toggle('visible');
+      toggle.textContent = sdpBody.classList.contains('visible') ? '[hide SDP]' : '[show SDP]';
+    });
+
+    entry.appendChild(toggle);
+    entry.appendChild(sdpBody);
+  }
+
+  logContainer.appendChild(entry);
+  logContainer.scrollTop = logContainer.scrollHeight;
+}
+
+function logProtocol(text) {
+  const entry = document.createElement('div');
+  entry.className = 'log-entry';
+
+  const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+  const timestamp = document.createElement('span');
+  timestamp.className = 'timestamp';
+  timestamp.textContent = time;
+
+  const content = document.createElement('span');
+  content.style.color = '#8b949e';
+  content.textContent = text;
+
+  entry.appendChild(timestamp);
+  entry.appendChild(content);
+  logContainer.appendChild(entry);
+  logContainer.scrollTop = logContainer.scrollHeight;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Utilities
+// ═══════════════════════════════════════════════════════════════════════
+
+function generateCallId() {
+  // Generate a random call ID — in SIP, this would be the Call-ID header
+  // which uniquely identifies a dialog (call session).
+  return Math.random().toString(36).substring(2, 10) +
+         Math.random().toString(36).substring(2, 10);
+}
+
+// ── Start ──
+connect();
+</script>
+</body>
+</html>

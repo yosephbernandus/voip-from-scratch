@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><body style="background:#111;color:#0f0;font-family:monospace;padding:20px">
+<h2>WebSocket Diagnostic</h2>
+<pre id="log"></pre>
+<script>
+var l = document.getElementById('log');
+function log(s) { l.textContent += new Date().toISOString().substr(11,12) + ' ' + s + '\n'; }
+
+// Test 1: ws:// on port 8080
+log('--- Test 1: ws://localhost:8080/ws ---');
+var ws1 = new WebSocket('ws://localhost:8080/ws');
+ws1.onopen = function() { log('ws:8080 OPEN'); ws1.send(JSON.stringify({type:'register',username:'wstest'})); };
+ws1.onmessage = function(e) { log('ws:8080 MSG: ' + e.data); };
+ws1.onerror = function() { log('ws:8080 ERROR readyState=' + ws1.readyState); };
+ws1.onclose = function(e) { log('ws:8080 CLOSE code=' + e.code + ' clean=' + e.wasClean + ' reason="' + e.reason + '"'); };
+
+// Test 2: wss:// on port 8443
+setTimeout(function() {
+  log('');
+  log('--- Test 2: wss://localhost:8443/ws ---');
+  var ws2 = new WebSocket('wss://localhost:8443/ws');
+  ws2.onopen = function() { log('wss:8443 OPEN'); ws2.send(JSON.stringify({type:'register',username:'wsstest'})); };
+  ws2.onmessage = function(e) { log('wss:8443 MSG: ' + e.data); };
+  ws2.onerror = function() { log('wss:8443 ERROR readyState=' + ws2.readyState); };
+  ws2.onclose = function(e) { log('wss:8443 CLOSE code=' + e.code + ' clean=' + e.wasClean + ' reason="' + e.reason + '"'); };
+}, 2000);
+</script>
+</body></html>

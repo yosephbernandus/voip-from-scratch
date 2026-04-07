@@ -1,0 +1,30 @@
+version: "0.5"
+
+processes:
+  # Generate locally-trusted TLS certificates via mkcert.
+  # mkcert creates certs signed by a local CA that's trusted by the system,
+  # so browsers accept wss:// connections without security warnings.
+  # This is the key difference from self-signed certs — browsers treat
+  # mkcert certs the same as real CA-signed certs.
+  certs:
+    command: |
+      if [ ! -f certs/localhost.pem ]; then
+        mkdir -p certs
+        mkcert -cert-file certs/localhost.pem -key-file certs/localhost-key.pem \
+          localhost 127.0.0.1 ::1
+        echo "Certificates generated in certs/"
+      else
+        echo "Certificates already exist"
+      fi
+    availability:
+      restart: "no"
+
+  # The VoIP signaling server
+  server:
+    command: go run ./cmd/server
+    depends_on:
+      certs:
+        condition: process_completed_successfully
+    availability:
+      restart: on_failure
+      max_restarts: 3
