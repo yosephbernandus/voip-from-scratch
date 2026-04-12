@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -220,6 +221,11 @@ func (h *Handler) handleInvite(caller string, msg *SignalingMessage) {
 
 	h.logger.Printf("[SIGNALING] %s → INVITE → %s (call_id: %s)", caller, msg.Target, msg.CallID)
 
+	// Log the SDP offer — this shows everything yoseph's browser is proposing
+	if msg.SDP != "" {
+		h.logSDP(fmt.Sprintf("OFFER from %s to %s", caller, msg.Target), msg.SDP)
+	}
+
 	// Forward the invite to the target, replacing the sender info
 	forward, _ := json.Marshal(SignalingMessage{
 		Type:     "invite",
@@ -255,6 +261,11 @@ func (h *Handler) handleAnswer(answerer string, msg *SignalingMessage) {
 
 	h.logger.Printf("[SIGNALING] %s → ANSWER → %s (call_id: %s)", answerer, msg.Target, msg.CallID)
 
+	// Log the SDP answer — this shows what james's browser agreed to
+	if msg.SDP != "" {
+		h.logSDP(fmt.Sprintf("ANSWER from %s to %s", answerer, msg.Target), msg.SDP)
+	}
+
 	forward, _ := json.Marshal(SignalingMessage{
 		Type:     "answer",
 		Username: answerer,
@@ -276,6 +287,9 @@ func (h *Handler) handleAnswer(answerer string, msg *SignalingMessage) {
 // one by one as they're discovered, which is faster because the
 // connectivity checks can start while candidates are still being gathered.
 func (h *Handler) handleICE(sender string, msg *SignalingMessage) {
+	// Log the ICE candidate being forwarded
+	h.logger.Printf("[ICE] %s → %s: %s", sender, msg.Target, string(msg.Candidate))
+
 	target := h.registry.Lookup(msg.Target)
 	if target == nil {
 		return
@@ -380,4 +394,235 @@ func (h *Handler) sendError(conn *ws.Conn, code int, message string) {
 		Message: message,
 	})
 	conn.WriteText(resp)
+}
+
+// logSDP parses an SDP body and logs each field with an educational explanation.
+//
+// SDP (Session Description Protocol, RFC 4566) is a text format that describes
+// a multimedia session. Each line starts with a single letter, an equals sign,
+// and the value: "x=value". The letter determines the meaning.
+//
+// SDP is NOT a protocol — it's a data format. It gets carried inside other
+// protocols: inside SIP bodies, inside WebSocket JSON messages, etc.
+func (h *Handler) logSDP(label string, sdp string) {
+	h.logger.Printf("[SDP] ──── %s ────", label)
+
+	lines := strings.Split(sdp, "\r\n")
+	if len(lines) <= 1 {
+		// Try Unix-style line endings
+		lines = strings.Split(sdp, "\n")
+	}
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		// Each SDP line is "type=value" where type is a single character
+		if len(line) < 2 || line[1] != '=' {
+			continue
+		}
+
+		lineType := line[0]
+		value := line[2:]
+
+		switch lineType {
+		case 'v':
+			// v=0
+			// SDP version. Always 0 — the only version that exists.
+			h.logger.Printf("[SDP]   v=%s  (SDP version — always 0)", value)
+
+		case 'o':
+			// o=- 123456789 2 IN IP4 127.0.0.1
+			// Origin: who created this session.
+			//   Format: username sess-id sess-version nettype addrtype address
+			//   The "-" username means anonymous.
+			//   sess-id is a unique number for this session.
+			//   sess-version increments when the SDP is modified (re-INVITE).
+			parts := strings.Fields(value)
+			if len(parts) >= 6 {
+				h.logger.Printf("[SDP]   o=%s  (origin: user=%s sess-id=%s version=%s addr=%s)",
+					value, parts[0], parts[1], parts[2], parts[5])
+			} else {
+				h.logger.Printf("[SDP]   o=%s  (origin line)", value)
+			}
+
+		case 's':
+			// s=-
+			// Session name. Usually "-" (no name) in WebRTC.
+			h.logger.Printf("[SDP]   s=%s  (session name)", value)
+
+		case 't':
+			// t=0 0
+			// Timing: start-time stop-time (0 0 = permanent/unbounded session)
+			h.logger.Printf("[SDP]   t=%s  (timing: 0 0 means session has no fixed start/end)", value)
+
+		case 'm':
+			// m=audio 9 UDP/TLS/RTP/SAVP 111 0
+			// Media description — THE most important line:
+			//   media-type port transport format-list
+			//
+			//   "audio" = we want an audio stream
+			//   "9"     = port 9 is a dummy (WebRTC uses ICE for actual ports)
+			//   "UDP/TLS/RTP/SAVP" = transport stack:
+			//       UDP          — network layer
+			//       TLS (DTLS)   — encryption layer (Datagram TLS)
+			//       RTP          — real-time transport protocol
+			//       SAVP         — secure audio/video profile
+			//   "111 0" = payload type numbers (codecs we support)
+			h.logger.Printf("[SDP]   m=%s  (media line — type, port, transport, codec IDs)", value)
+
+			parts := strings.Fields(value)
+			if len(parts) >= 3 {
+				h.logger.Printf("[SDP]     ↳ media type: %s", parts[0])
+				h.logger.Printf("[SDP]     ↳ port: %s (dummy for WebRTC — ICE determines real port)", parts[1])
+				h.logger.Printf("[SDP]     ↳ transport: %s", parts[2])
+				if len(parts) > 3 {
+					h.logger.Printf("[SDP]     ↳ codec payload types: %s", strings.Join(parts[3:], ", "))
+				}
+			}
+
+		case 'a':
+			// Attributes — the bulk of WebRTC SDP. Many sub-types:
+			switch {
+			case strings.HasPrefix(value, "rtpmap:"):
+				// a=rtpmap:111 opus/48000/2
+				// Maps payload type number to codec name/rate/channels
+				//   111        = the number from the m= line
+				//   opus       = codec name (Opus is the standard WebRTC audio codec)
+				//   48000      = clock rate in Hz (48kHz)
+				//   2          = number of channels (stereo, but Opus sends mono by default)
+				h.logger.Printf("[SDP]   a=%s  (codec mapping: payload-type → name/rate/channels)", value)
+
+				if parts := strings.SplitN(value[7:], " ", 2); len(parts) == 2 {
+					codecParts := strings.Split(parts[1], "/")
+					h.logger.Printf("[SDP]     ↳ payload type %s = %s", parts[0], parts[1])
+					if len(codecParts) >= 1 {
+						h.logger.Printf("[SDP]     ↳ codec: %s", codecParts[0])
+					}
+					if len(codecParts) >= 2 {
+						h.logger.Printf("[SDP]     ↳ clock rate: %s Hz", codecParts[1])
+					}
+					if len(codecParts) >= 3 {
+						h.logger.Printf("[SDP]     ↳ channels: %s", codecParts[2])
+					}
+				}
+
+			case strings.HasPrefix(value, "fmtp:"):
+				// a=fmtp:111 minptime=10;useinbandfec=1
+				// Format parameters — codec-specific settings
+				//   minptime=10     → minimum packet time in ms
+				//   useinbandfec=1  → enable Forward Error Correction
+				//     FEC adds redundancy so audio can be recovered even if
+				//     some packets are lost (critical for UDP-based audio)
+				h.logger.Printf("[SDP]   a=%s  (format parameters — codec-specific settings)", value)
+
+			case strings.HasPrefix(value, "ice-ufrag:"):
+				// a=ice-ufrag:abc123
+				// ICE username fragment — used in STUN Binding Requests to
+				// authenticate ICE connectivity checks. Both sides exchange
+				// their ice-ufrag via SDP, then include them in STUN packets
+				// so the peer can verify "yes, this STUN packet is from the
+				// person I'm trying to connect to, not a random attacker."
+				h.logger.Printf("[SDP]   a=%s  (ICE credentials — username fragment for STUN auth)", value)
+
+			case strings.HasPrefix(value, "ice-pwd:"):
+				// a=ice-pwd:secretpassword
+				// ICE password — paired with ice-ufrag to authenticate STUN.
+				// The STUN message integrity is HMAC-SHA1(ice-pwd) — the peer
+				// can verify the packet wasn't tampered with.
+				h.logger.Printf("[SDP]   a=%s  (ICE credentials — password for STUN HMAC)", value)
+
+			case strings.HasPrefix(value, "fingerprint:"):
+				// a=fingerprint:sha-256 AA:BB:CC:DD:...
+				// DTLS certificate fingerprint — the hash of the peer's
+				// self-signed certificate. When the DTLS handshake happens
+				// (directly between browsers over UDP), each side verifies
+				// that the peer's certificate matches this fingerprint.
+				//
+				// This is how WebRTC authenticates without a CA:
+				// 1. SDP carries the fingerprint (via trusted signaling channel)
+				// 2. DTLS handshake sends the actual certificate
+				// 3. Browser computes hash of received cert
+				// 4. If hash matches fingerprint from SDP → trusted
+				//
+				// Think of it like SSH: "The fingerprint of the host key is
+				// SHA256:xxx. Are you sure you want to continue?"
+				h.logger.Printf("[SDP]   a=%s  (DTLS cert fingerprint — peer identity verification)", value)
+
+			case strings.HasPrefix(value, "candidate:"):
+				// a=candidate:1 1 UDP 2122 192.168.1.5 54321 typ host
+				// ICE candidate — a network address where this peer can be reached.
+				//
+				// Fields: foundation component transport priority address port type
+				//
+				// Types:
+				//   host  = local network interface (e.g., 192.168.1.5)
+				//   srflx = server-reflexive (public IP discovered via STUN)
+				//   relay = TURN relay (last resort, goes through a relay server)
+				//
+				// ICE tries candidates in priority order:
+				//   host (fastest, LAN only) → srflx (works across NATs) → relay (always works)
+				parts := strings.Fields(value)
+				h.logger.Printf("[SDP]   a=candidate:%s  (ICE candidate — network address)", value[:min(len(value), 60)])
+				if len(parts) >= 8 {
+					h.logger.Printf("[SDP]     ↳ transport: %s, address: %s:%s, type: %s",
+						parts[2], parts[4], parts[5], parts[7])
+				}
+
+			case strings.HasPrefix(value, "setup:"):
+				// a=setup:actpass / active / passive
+				// DTLS role: who initiates the DTLS handshake?
+				//   actpass = I can be either client or server (used in offers)
+				//   active  = I'll initiate the DTLS handshake (used in answers)
+				//   passive = I'll wait for you to initiate
+				h.logger.Printf("[SDP]   a=%s  (DTLS role — who initiates encryption handshake)", value)
+
+			case strings.HasPrefix(value, "mid:"):
+				// a=mid:0
+				// Media ID — identifies this media section for BUNDLE grouping
+				h.logger.Printf("[SDP]   a=%s  (media ID for BUNDLE)", value)
+
+			case strings.HasPrefix(value, "rtcp-mux"):
+				// a=rtcp-mux
+				// Multiplex RTP and RTCP on the same port (saves a port pair)
+				h.logger.Printf("[SDP]   a=%s  (RTP + RTCP on same port)", value)
+
+			case strings.HasPrefix(value, "sendrecv"):
+				// a=sendrecv — we want to both send AND receive audio
+				// Other options: sendonly, recvonly, inactive
+				h.logger.Printf("[SDP]   a=%s  (direction: we send AND receive audio)", value)
+
+			case strings.HasPrefix(value, "group:BUNDLE"):
+				// a=group:BUNDLE 0
+				// Multiplexes all media streams over a single transport
+				h.logger.Printf("[SDP]   a=%s  (all media over single transport)", value)
+
+			case strings.HasPrefix(value, "extmap:"):
+				// RTP header extension mapping — skip for clarity
+			case strings.HasPrefix(value, "ssrc:"):
+				// Synchronization source — identifies the audio stream
+				h.logger.Printf("[SDP]   a=%s  (stream source identifier)", value)
+
+			default:
+				// Log other attributes without explanation
+				if len(value) > 80 {
+					h.logger.Printf("[SDP]   a=%s...  (attribute)", value[:80])
+				} else {
+					h.logger.Printf("[SDP]   a=%s  (attribute)", value)
+				}
+			}
+
+		case 'c':
+			// c=IN IP4 0.0.0.0
+			// Connection data — dummy in WebRTC (ICE determines actual address)
+			h.logger.Printf("[SDP]   c=%s  (connection address — dummy for WebRTC)", value)
+
+		default:
+			h.logger.Printf("[SDP]   %c=%s", lineType, value)
+		}
+	}
+
+	h.logger.Printf("[SDP] ──── end %s ────", label)
 }

@@ -700,9 +700,117 @@ function startActiveCall() {
     const secs = String(elapsed % 60).padStart(2, '0');
     callTimer.textContent = `${mins}:${secs}`;
   }, 1000);
+
+  // ── RTP/WebRTC Stats Monitor ──
+  // The browser tracks every RTP packet internally. We can query these
+  // stats via pc.getStats() — this gives us real-time info about:
+  //   - How many packets were sent/received
+  //   - How many were lost
+  //   - Current bitrate
+  //   - Round-trip time (how long a packet takes to reach the peer)
+  //   - Jitter (variation in packet arrival time)
+  //   - Which codec is actually being used
+  //   - Which ICE candidate pair won (how the connection is routed)
+  startRTPMonitor();
+}
+
+let rtpMonitorInterval = null;
+let prevBytesReceived = 0;
+let prevBytesSent = 0;
+let prevTimestamp = 0;
+
+function startRTPMonitor() {
+  // Poll stats every 2 seconds
+  rtpMonitorInterval = setInterval(async () => {
+    if (!pc) return;
+
+    const stats = await pc.getStats();
+    // pc.getStats() returns a Map of RTCStatsReport objects.
+    // Each entry has a "type" that tells us what kind of stat it is.
+    // We care about:
+    //   "inbound-rtp"       — RTP packets we're RECEIVING (remote audio)
+    //   "outbound-rtp"      — RTP packets we're SENDING (our microphone)
+    //   "candidate-pair"    — the ICE candidate pair in use (network path)
+    //   "remote-inbound-rtp" — the remote peer's view of packets we sent
+
+    stats.forEach(report => {
+      if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+        // ── Inbound RTP: audio coming FROM the peer ──
+        const now = report.timestamp;
+        const bytesReceived = report.bytesReceived || 0;
+        const bitrateKbps = prevTimestamp > 0
+          ? ((bytesReceived - prevBytesReceived) * 8 / (now - prevTimestamp)).toFixed(1)
+          : '...';
+
+        logProtocol(
+          `[RTP ↓ RECV] packets=${report.packetsReceived}` +
+          ` lost=${report.packetsLost}` +
+          ` bitrate=${bitrateKbps}kbps` +
+          ` jitter=${(report.jitter * 1000).toFixed(1)}ms` +
+          (report.codecId ? ` codec=${report.codecId}` : '')
+        );
+
+        prevBytesReceived = bytesReceived;
+        prevTimestamp = now;
+      }
+
+      if (report.type === 'outbound-rtp' && report.kind === 'audio') {
+        // ── Outbound RTP: audio we're SENDING to the peer ──
+        const now = report.timestamp;
+        const bytesSent = report.bytesSent || 0;
+        const bitrateKbps = prevBytesSent > 0
+          ? ((bytesSent - prevBytesSent) * 8 / (now - prevTimestamp)).toFixed(1)
+          : '...';
+
+        logProtocol(
+          `[RTP ↑ SEND] packets=${report.packetsSent}` +
+          ` bitrate=${bitrateKbps}kbps` +
+          ` retransmitted=${report.retransmittedPacketsSent || 0}`
+        );
+
+        prevBytesSent = bytesSent;
+      }
+
+      if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+        // ── ICE Candidate Pair: the winning network path ──
+        // This tells us HOW the two browsers are connected:
+        //   local candidate  = our network address
+        //   remote candidate = peer's network address
+        //   This could be:
+        //     host↔host     = same LAN (fastest)
+        //     srflx↔srflx   = through NATs via STUN (common)
+        //     relay↔relay   = through TURN server (slowest)
+        logProtocol(
+          `[ICE PAIR] rtt=${report.currentRoundTripTime ?
+            (report.currentRoundTripTime * 1000).toFixed(0) + 'ms' : '?'}` +
+          ` bytes: sent=${report.bytesSent} recv=${report.bytesReceived}` +
+          ` local=${report.localCandidateId} remote=${report.remoteCandidateId}`
+        );
+      }
+
+      if (report.type === 'codec') {
+        // ── Codec: what's actually encoding the audio ──
+        logProtocol(
+          `[CODEC] ${report.mimeType}` +
+          ` clockRate=${report.clockRate}Hz` +
+          ` channels=${report.channels || '?'}` +
+          (report.sdpFmtpLine ? ` params: ${report.sdpFmtpLine}` : '')
+        );
+      }
+    });
+  }, 2000);
 }
 
 function endCall() {
+  // Stop RTP stats monitor
+  if (rtpMonitorInterval) {
+    clearInterval(rtpMonitorInterval);
+    rtpMonitorInterval = null;
+    prevBytesReceived = 0;
+    prevBytesSent = 0;
+    prevTimestamp = 0;
+  }
+
   // Close peer connection
   if (pc) {
     pc.close();

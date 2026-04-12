@@ -59,12 +59,43 @@ func main() {
 
 	// WebSocket endpoint — the core of our signaling server
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		// ── Log the raw HTTP upgrade request ──
+		// This is what the browser sends BEFORE it becomes a WebSocket:
+		//   GET /ws HTTP/1.1
+		//   Host: localhost:8443
+		//   Upgrade: websocket
+		//   Connection: Upgrade
+		//   Sec-WebSocket-Key: <random base64>
+		//   Sec-WebSocket-Version: 13
+		logger.Printf("[WS] ──── Upgrade Request from %s ────", r.RemoteAddr)
+		logger.Printf("[WS]   %s %s %s", r.Method, r.URL.Path, r.Proto)
+		logger.Printf("[WS]   Host: %s", r.Host)
+		logger.Printf("[WS]   Upgrade: %s", r.Header.Get("Upgrade"))
+		logger.Printf("[WS]   Connection: %s", r.Header.Get("Connection"))
+		logger.Printf("[WS]   Sec-WebSocket-Key: %s", r.Header.Get("Sec-WebSocket-Key"))
+		logger.Printf("[WS]   Sec-WebSocket-Version: %s", r.Header.Get("Sec-WebSocket-Version"))
+		logger.Printf("[WS]   Origin: %s", r.Header.Get("Origin"))
+		logger.Printf("[WS]   User-Agent: %s", r.Header.Get("User-Agent"))
+
 		gorillaConn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
-			logger.Printf("[WS] Upgrade failed from %s: %v", r.RemoteAddr, err)
+			logger.Printf("[WS] Upgrade FAILED from %s: %v", r.RemoteAddr, err)
 			return
 		}
-		logger.Printf("[WS] Upgraded %s", r.RemoteAddr)
+
+		// ── Log the successful upgrade ──
+		// After Upgrade(), the server has already sent back:
+		//   HTTP/1.1 101 Switching Protocols
+		//   Upgrade: websocket
+		//   Connection: Upgrade
+		//   Sec-WebSocket-Accept: <SHA-1 hash of key + magic GUID>
+		//
+		// From this point on, the TCP connection speaks WebSocket frames, not HTTP.
+		logger.Printf("[WS] ──── Upgrade Response (101 Switching Protocols) ────")
+		logger.Printf("[WS]   Protocol upgraded for %s", r.RemoteAddr)
+		logger.Printf("[WS]   Subprotocol: %q", gorillaConn.Subprotocol())
+		logger.Printf("[WS]   Local addr:  %s", gorillaConn.LocalAddr())
+		logger.Printf("[WS]   Remote addr: %s", gorillaConn.RemoteAddr())
 
 		wsConn := ws.NewConn(gorillaConn)
 		handler.HandleConnection(wsConn)
@@ -234,7 +265,19 @@ func startSIP(logger *log.Logger) {
 			continue
 		}
 
-		logger.Printf("[SIP] %s from %s", formatSIPSummary(msg), addr)
+		// ── Log the raw SIP request with all headers ──
+		logger.Printf("[SIP] ──── Received from %s ────", addr)
+		if msg.IsRequest {
+			logger.Printf("[SIP]   Request: %s %s SIP/2.0", msg.Method, msg.RequestURI)
+		} else {
+			logger.Printf("[SIP]   Response: SIP/2.0 %d %s", msg.StatusCode, msg.ReasonPhrase)
+		}
+		for key, value := range msg.Headers {
+			logger.Printf("[SIP]   %s: %s", key, value)
+		}
+		if msg.Body != "" {
+			logger.Printf("[SIP]   Body (%d bytes): %s", len(msg.Body), msg.Body[:min(len(msg.Body), 200)])
+		}
 
 		var resp *sip.Message
 		switch strings.ToUpper(msg.Method) {
@@ -258,6 +301,13 @@ func startSIP(logger *log.Logger) {
 		}
 
 		if resp != nil {
+			// ── Log the SIP response we're sending ──
+			logger.Printf("[SIP] ──── Sending to %s ────", addr)
+			logger.Printf("[SIP]   Response: SIP/2.0 %d %s", resp.StatusCode, resp.ReasonPhrase)
+			for key, value := range resp.Headers {
+				logger.Printf("[SIP]   %s: %s", key, value)
+			}
+
 			if err := transport.Send(resp, addr); err != nil {
 				logger.Printf("[SIP] Send error to %s: %v", addr, err)
 			}
